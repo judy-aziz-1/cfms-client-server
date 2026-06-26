@@ -1,41 +1,67 @@
+# ═══════════════════════════════════════════════════
+#  main.py — FastAPI app entry point
+# ═══════════════════════════════════════════════════
+
 from fastapi import FastAPI
-from app.database import engine, Base
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
 
-# استيراد كل الجداول لإنشائها
-from app.models import User, File, Folder, Permission, SharedLink, ActivityLog
-from app.routers import users, files, folder, permissions, shared_links, activity
+from app.database import engine, Base
+from app.routers import auth, files, users
 
-# إنشاء الجداول
+# ── Create all DB tables on startup ───────────────────
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="CFMS API")
-
-# 👇 الإجراء الأمني: تقييد حماية الـ CORS لبيئة النشر والإنتاج
-# نحدد العناوين المسموح لها بالوصول إلى الـ Backend فقط (مواقع جودي المعتمدة)
-ALLOWED_ORIGINS = [
-    "http://127.0.0.1:5500",  # عنوان الـ Live Server الافتراضي لـ VS Code للفرونت إند
-    "http://localhost:5500",  # لضمان التوافق إذا تم فتح الرابط عبر localhost
-    # يمكنكِ مستقبلاً إضافة دومين الإنتاج الفعلي هنا عند النشر النهائي
-]
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,  # استخدام القائمة المقيدة والآمنة بدلاً من "*"
-    allow_credentials=True,
-    # تحديد العمليات البرمجية المعتمدة في النظام فقط لمنع العمليات العشوائية غير المرغوبة
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
+# ── App ───────────────────────────────────────────────
+app = FastAPI(
+    title       = "CFMS — Central File Management System",
+    description = "Server-Client file management API",
+    version     = "1.0.0"
 )
 
-# تسجيل الـ Routers الأساسية للنظام
-app.include_router(users.router)
-app.include_router(files.router)
-app.include_router(folder.router)
-app.include_router(permissions.router)
-app.include_router(shared_links.router)
-app.include_router(activity.router)
+# ── CORS ──────────────────────────────────────────────
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins     = ["*"],
+    allow_credentials = True,
+    allow_methods     = ["*"],
+    allow_headers     = ["*"],
+)
 
+# ── Register routers ──────────────────────────────────
+app.include_router(auth.router)
+app.include_router(files.router)
+app.include_router(users.router)
+
+# ── Bearer token in Swagger UI ────────────────────────
+def custom_openapi():
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = get_openapi(
+        title       = app.title,
+        version     = app.version,
+        description = app.description,
+        routes      = app.routes,
+    )
+    schema["components"]["securitySchemes"] = {
+        "BearerAuth": {
+            "type":   "http",
+            "scheme": "bearer",
+        }
+    }
+    for path in schema["paths"].values():
+        for method in path.values():
+            method["security"] = [{"BearerAuth": []}]
+    app.openapi_schema = schema
+    return schema
+
+app.openapi = custom_openapi
+
+# ── Root ──────────────────────────────────────────────
 @app.get("/")
 def root():
-    return {"message": "CFMS is running ✅"}
+    return {"message": "CFMS API is running", "docs": "http://localhost:8000/docs"}
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}

@@ -1,184 +1,243 @@
-from fastapi import APIRouter, Depends, HTTPException, status,UploadFile, File as FastAPIFile
-from fastapi.responses import FileResponse
-from sqlalchemy.orm import Session
-from app.database import get_db
-from app.models.file import File
-from app.models.activity_log import ActivityLog
-from app.schemas.schemas import FileRead
-from typing import List
+# ═══════════════════════════════════════════════════
+#  routers/files.py
+#  Upload · Download · List · Delete · Share
+# ═══════════════════════════════════════════════════
+
 import os
-import shutil
+import uuid
+import mimetypes
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi.responses import FileResponse as FastAPIFileResponse
 from sqlalchemy.orm import Session
-# 👇 الخطوة 1: استيراد الدوال الأمنية في ملف security.py
-from utils.security import sanitize_filename, generate_share_token
 
-router = APIRouter(prefix="/files", tags=["Files"])
+from app.database import get_db
+from app.models.file import File as FileModel, ActivityLog
+from app.models.user import User
+from app.schemas import FileResponse, ShareResponse
+from app.routers.auth import get_current_user
 
-# مجلد حفظ الملفات
-STORAGE_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "storage")
+router = APIRouter(prefix="/api/files", tags=["Files"])
 
+STORAGE_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "storage")
+os.makedirs(STORAGE_DIR, exist_ok=True)
 
-# ───────────────────────────────
-# رفع ملف
-# ───────────────────────────────
+# Max file size: 50MB
+MAX_FILE_SIZE = 50 * 1024 * 1024
 
-router = APIRouter()
-# حد الحجم الأقصى المسموح به: 50 ميغابايت تحول إلى بايتس (50 * 1024 * 1024)
-MAX_FILE_SIZE = 52428800 
-
-@router.post("/upload")
-async def upload_file(
-    file: UploadFile,
-    owner_id: int,
-    folder_id: int = None,
-    db: Session = Depends(get_db)
-):
-    # 👇 الإجراء الأمني الأول: التحقق من حجم الملف (File Size Limit) قبل المعالجة
-    # نقرأ المحتوى لمعرفة حجمه الفعلي برمجياً
-    content = await file.read()
-    file_size = len(content)
-    
-    if file_size > MAX_FILE_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="حجم الملف كبير جداً! الحد الأقصى المسموح به هو 50 ميغابايت."
-        )
-    
-    # إعادة مؤشر القراءة للبداية حتى نتمكن من نسخ الملف للقرص بنجاح
-    await file.seek(0)
-
-    # تأكد أن مجلد storage موجود
-    os.makedirs(STORAGE_PATH, exist_ok=True)
-
-    # 👇 الإجراء الأمني الثاني: تنظيف اسم الملف (Directory Traversal Protection)
-    safe_filename = sanitize_filename(file.filename)
-
-    # مسار حفظ الملف الآمن على القرص باستخدام الاسم المنظف
-    file_path = os.path.join(STORAGE_PATH, safe_filename)
-
-    # احفظ الملف على القرص
-    with open(file_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-
-    file_type = file.content_type or "unknown"
-
-    # 👇 الإجراء الأمني الثالث: توليد رمز مشاركة فريد وآمن (Share Token) لكل ملف مرفوع
-    unique_share_token = generate_share_token()
-
-    # احفظ معلومات الملف في قاعدة البيانات مع التعديلات الأمنية
-    new_file = File(
-        name=safe_filename,         # استخدام الاسم المنظف
-        path=file_path,
-        size=file_size,             # الحجم الدقيق الذي تم فحصه
-        type=file_type,
-        owner_id=owner_id,
-        folder_id=folder_id,
-        share_token=unique_share_token # إضافة الرمز الفريد الخاص بقسمكِ لجدول قاعدة البيانات
-    )
-    db.add(new_file)
-
-    # سجّل العملية في activity_log
-    log = ActivityLog(
-        user_id=owner_id,
-        action="upload",
-        target_id=None
-    )
-    db.add(log)
-    db.commit()
-    db.refresh(new_file)
-
-    return {
-        "message": "File uploaded successfully ✅",
-        "file_id": new_file.id,
-        "file_name": new_file.name,
-        "file_size": new_file.size
+# ── Helper: detect file type ──────────────────────────
+def detect_type(filename: str) -> str:
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    type_map = {
+        "pdf":  "pdf",
+        "png":  "image", "jpg": "image", "jpeg": "image",
+        "gif":  "image", "svg": "image", "webp": "image",
+        "zip":  "zip",   "rar": "zip",   "7z":   "zip",
+        "doc":  "doc",   "docx": "doc",  "txt":  "doc",  "md": "doc",
+        "js":   "code",  "py":  "code",  "json": "code",
+        "ts":   "code",  "css": "code",  "html": "code", "sql": "code",
+        "ppt":  "ppt",   "pptx": "ppt",
+        "xls":  "sheet", "xlsx": "sheet",
+        "mp4":  "video", "avi": "video", "mov":  "video",
+        "mp3":  "audio", "wav": "audio",
     }
+    return type_map.get(ext, "other")
 
+# ════════════════════════════════════════════════════
+#  LIST USER FILES
+# ════════════════════════════════════════════════════
+@router.get("/", response_model=list[FileResponse])
+def list_files(
+    current_user: User    = Depends(get_current_user),
+    db:           Session = Depends(get_db)
+):
+    return db.query(FileModel).filter(FileModel.owner_id == current_user.id).all()
 
-# ───────────────────────────────
-# قراءة كل الملفات
-# ───────────────────────────────
-@router.get("/", response_model=List[FileRead])
-def get_all_files(db: Session = Depends(get_db)):
-    files = db.query(File).all()
-    return files
+# ════════════════════════════════════════════════════
+#  UPLOAD FILES
+# ════════════════════════════════════════════════════
+@router.post("/upload", response_model=list[FileResponse], status_code=201)
+async def upload_files(
+    files:        list[UploadFile] = File(...),
+    current_user: User             = Depends(get_current_user),
+    db:           Session          = Depends(get_db)
+):
+    if not files:
+        raise HTTPException(status_code=400, detail="No files provided")
 
+    uploaded = []
+    for file in files:
+        content = await file.read()
 
-# ───────────────────────────────
-# قراءة ملفات مستخدم معين
-# ───────────────────────────────
-@router.get("/owner/{owner_id}", response_model=List[FileRead])
-def get_files_by_owner(owner_id: int, db: Session = Depends(get_db)):
-    files = db.query(File).filter(File.owner_id == owner_id).all()
-    return files
+        # Validate file size
+        if len(content) > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=413,
+                detail=f"{file.filename} exceeds the 50MB limit"
+            )
 
+        # Sanitize filename — remove any path components
+        safe_name   = os.path.basename(file.filename or "upload")
+        stored_name = f"{uuid.uuid4()}_{safe_name}"
+        file_path   = os.path.join(STORAGE_DIR, stored_name)
 
-# ───────────────────────────────
-# تنزيل ملف
-# ───────────────────────────────
-@router.get("/download/{file_id}")
-def download_file(file_id: int, db: Session = Depends(get_db)):
-    # ابحث عن الملف في قاعدة البيانات
-    file = db.query(File).filter(File.id == file_id).first()
+        with open(file_path, "wb") as f:
+            f.write(content)
+
+        db_file = FileModel(
+            name        = safe_name,
+            stored_name = stored_name,
+            file_type   = detect_type(safe_name),
+            size        = len(content),
+            owner_id    = current_user.id,
+        )
+        db.add(db_file)
+        db.flush()
+
+        db.add(ActivityLog(
+            action  = "upload",
+            detail  = f"Uploaded {safe_name}",
+            user_id = current_user.id
+        ))
+        uploaded.append(db_file)
+
+    db.commit()
+    for f in uploaded:
+        db.refresh(f)
+    return uploaded
+
+# ════════════════════════════════════════════════════
+#  DOWNLOAD FILE
+# ════════════════════════════════════════════════════
+@router.get("/{file_id}/download")
+def download_file(
+    file_id:      int,
+    current_user: User    = Depends(get_current_user),
+    db:           Session = Depends(get_db)
+):
+    file = db.query(FileModel).filter(FileModel.id == file_id).first()
     if not file:
         raise HTTPException(status_code=404, detail="File not found")
+    if file.owner_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized")
 
-    # تحقق أن الملف موجود على القرص
-    if not os.path.exists(file.path):
-        raise HTTPException(status_code=404, detail="File not found on server")
+    file_path = os.path.join(STORAGE_DIR, file.stored_name)
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="File missing from storage")
 
-    # سجّل عملية التنزيل
-    log = ActivityLog(
-        user_id=None,
-        action="download",
-        target_id=file_id
-    )
-    db.add(log)
+    db.add(ActivityLog(
+        action  = "download",
+        detail  = f"Downloaded {file.name}",
+        user_id = current_user.id
+    ))
     db.commit()
 
-    return FileResponse(
-        path=file.path,
-        filename=file.name,
-        media_type=file.type
+    return FastAPIFileResponse(
+        path       = file_path,
+        filename   = file.name,
+        media_type = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
     )
 
-
-# ───────────────────────────────
-# حذف ملف
-# ───────────────────────────────
-@router.delete("/{file_id}")
-def delete_file(file_id: int, db: Session = Depends(get_db)):
-    file = db.query(File).filter(File.id == file_id).first()
+# ════════════════════════════════════════════════════
+#  RENAME FILE
+# ════════════════════════════════════════════════════
+@router.patch("/{file_id}", response_model=FileResponse)
+def rename_file(
+    file_id:      int,
+    body:         dict,
+    current_user: User    = Depends(get_current_user),
+    db:           Session = Depends(get_db)
+):
+    file = db.query(FileModel).filter(FileModel.id == file_id).first()
     if not file:
         raise HTTPException(status_code=404, detail="File not found")
+    if file.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized")
 
-    # احذف الملف من القرص
-    if os.path.exists(file.path):
-        os.remove(file.path)
+    new_name = body.get("name", "").strip()
+    if not new_name:
+        raise HTTPException(status_code=400, detail="Name cannot be empty")
 
-    # سجّل عملية الحذف
-    log = ActivityLog(
-        user_id=file.owner_id,
-        action="delete",
-        target_id=file_id
-    )
-    db.add(log)
+    file.name = new_name
+    db.add(ActivityLog(
+        action  = "rename",
+        detail  = f"Renamed file to {new_name}",
+        user_id = current_user.id
+    ))
+    db.commit()
+    db.refresh(file)
+    return file
 
-    # احذف من قاعدة البيانات
+# ════════════════════════════════════════════════════
+#  DELETE FILE
+# ════════════════════════════════════════════════════
+@router.delete("/{file_id}", status_code=204)
+def delete_file(
+    file_id:      int,
+    current_user: User    = Depends(get_current_user),
+    db:           Session = Depends(get_db)
+):
+    file = db.query(FileModel).filter(FileModel.id == file_id).first()
+    if not file:
+        raise HTTPException(status_code=404, detail="File not found")
+    if file.owner_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    file_path = os.path.join(STORAGE_DIR, file.stored_name)
+    if os.path.exists(file_path):
+        os.remove(file_path)
+
+    db.add(ActivityLog(
+        action  = "delete",
+        detail  = f"Deleted {file.name}",
+        user_id = current_user.id
+    ))
     db.delete(file)
     db.commit()
 
-    return {"message": f"File {file.name} deleted successfully ✅"}
+# ════════════════════════════════════════════════════
+#  SHARE FILE
+# ════════════════════════════════════════════════════
+@router.post("/{file_id}/share", response_model=ShareResponse)
+def share_file(
+    file_id:      int,
+    current_user: User    = Depends(get_current_user),
+    db:           Session = Depends(get_db)
+):
+    file = db.query(FileModel).filter(FileModel.id == file_id).first()
+    if not file:
+        raise HTTPException(status_code=404, detail="File not found")
+    if file.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized")
 
+    if not file.share_token:
+        file.share_token = str(uuid.uuid4())
 
-# ───────────────────────────────
-# البحث عن ملف باسمه
-# ───────────────────────────────
-@router.get("/search/{file_name}", response_model=List[FileRead])
-def search_files(file_name: str, db: Session = Depends(get_db)):
-    files = db.query(File).filter(
-        File.name.contains(file_name)
-    ).all()
-    if not files:
-        raise HTTPException(status_code=404, detail="No files found")
-    return files
+    file.is_shared = True
+
+    db.add(ActivityLog(
+        action  = "share",
+        detail  = f"Shared {file.name}",
+        user_id = current_user.id
+    ))
+    db.commit()
+
+    return {"share_link": f"http://localhost:8000/api/files/shared/{file.share_token}"}
+
+# ════════════════════════════════════════════════════
+#  ACCESS SHARED FILE (no auth required)
+# ════════════════════════════════════════════════════
+@router.get("/shared/{token}")
+def get_shared_file(token: str, db: Session = Depends(get_db)):
+    file = db.query(FileModel).filter(FileModel.share_token == token).first()
+    if not file or not file.is_shared:
+        raise HTTPException(status_code=404, detail="Shared file not found")
+
+    file_path = os.path.join(STORAGE_DIR, file.stored_name)
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="File missing from storage")
+
+    return FastAPIFileResponse(
+        path       = file_path,
+        filename   = file.name,
+        media_type = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+    )
