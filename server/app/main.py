@@ -5,6 +5,8 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
+from fastapi.staticfiles import StaticFiles 
+import os 
 
 from app.database import engine, Base
 from app.routers import auth, files, users
@@ -32,6 +34,10 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(files.router)
 app.include_router(users.router)
+
+# ── Serve frontend files ──────────────────────────
+CLIENT_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "client")
+app.mount("/", StaticFiles(directory=CLIENT_DIR, html=True), name="static")
 
 # ── Bearer token in Swagger UI ────────────────────────
 def custom_openapi():
