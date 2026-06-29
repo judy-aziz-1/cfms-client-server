@@ -20,6 +20,10 @@ document.addEventListener('DOMContentLoaded', () => {
   initSidebar();
   initModals();
   initSearch();
+    // ── Escape key closes any open modal ──────────────
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeAllModals();
+  });
 });
 
 function initAdminInfo() {
@@ -116,7 +120,7 @@ function renderOverview() {
       <div class="activity-dot dot-${a.action}"></div>
       <div class="activity-mini-info">
         <div class="activity-mini-text">${escHtml(a.detail)}</div>
-        <div class="activity-mini-time">${a.created_at ? new Date(a.created_at).toLocaleString() : ''}</div>
+        <div class="activity-mini-time">${a.created_at ? new Date(a.created_at).toLocaleString('en-GB') : ''}</div>
       </div>
     </div>`).join('') || '<div style="padding:16px;color:var(--muted);font-size:13px">No activity yet</div>';
 }
@@ -199,7 +203,7 @@ function renderActivityLog(activity) {
       <div class="log-dot dot-${a.action}"></div>
       <div class="log-text">${escHtml(a.detail)}</div>
       <div class="log-user">User #${a.user_id}</div>
-      <div class="log-time">${a.created_at ? new Date(a.created_at).toLocaleString() : ''}</div>
+      <div class="log-time">${a.created_at ? new Date(a.created_at).toLocaleString('en-GB') : ''}</div>
     </div>`).join('');
 }
 

@@ -1,9 +1,8 @@
 # ═══════════════════════════════════════════════════
-#  schemas/__init__.py
-#  Pydantic schemas — request & response shapes
+#  schemas/__init__.py — Pydantic schemas
 # ═══════════════════════════════════════════════════
 
-from pydantic import BaseModel, EmailStr, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from datetime import datetime
 from typing import Optional
 
@@ -12,9 +11,9 @@ from typing import Optional
 # ════════════════════════════════════════════════════
 
 class RegisterRequest(BaseModel):
-    name:     str
+    name:     str = Field(..., min_length=1,  max_length=100)
     email:    EmailStr
-    password: str
+    password: str = Field(..., min_length=8,  max_length=128)
 
     @field_validator('name')
     @classmethod
@@ -23,16 +22,9 @@ class RegisterRequest(BaseModel):
             raise ValueError('Name cannot be empty')
         return v.strip()
 
-    @field_validator('password')
-    @classmethod
-    def password_min_length(cls, v):
-        if len(v) < 8:
-            raise ValueError('Password must be at least 8 characters')
-        return v
-
 class LoginRequest(BaseModel):
     email:    EmailStr
-    password: str
+    password: str = Field(..., min_length=1, max_length=128)
 
 class TokenResponse(BaseModel):
     access_token: str
@@ -69,13 +61,39 @@ class FileResponse(BaseModel):
     size:       int
     is_shared:  bool
     owner_id:   int
+    parent_id:  Optional[int] = None
     created_at: datetime
 
     class Config:
         from_attributes = True
 
+class ShareRequest(BaseModel):
+    days: Optional[int] = Field(default=7, ge=1, le=365)
+
 class ShareResponse(BaseModel):
     share_link: str
+    expires_at: Optional[datetime] = None
+
+class CreateFolderRequest(BaseModel):
+    name:      str = Field(..., min_length=1, max_length=100)
+    parent_id: Optional[int] = None
+
+    @field_validator('name')
+    @classmethod
+    def name_not_empty(cls, v):
+        if not v.strip():
+            raise ValueError('Folder name cannot be empty')
+        return v.strip()
+
+class RenameRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+
+    @field_validator('name')
+    @classmethod
+    def name_not_empty(cls, v):
+        if not v.strip():
+            raise ValueError('File name cannot be empty')
+        return v.strip()
 
 # ════════════════════════════════════════════════════
 #  ACTIVITY SCHEMAS
@@ -85,7 +103,7 @@ class ActivityResponse(BaseModel):
     id:         int
     action:     str
     detail:     str
-    user_id:    Optional[int]  # nullable since user can be deleted
+    user_id:    Optional[int] = None
     created_at: datetime
 
     class Config:
@@ -117,3 +135,14 @@ class StatsResponse(BaseModel):
 
 # Forward reference update
 TokenResponse.model_rebuild()
+
+class ProfileUpdateRequest(BaseModel):
+    name:     Optional[str] = Field(default=None, min_length=1, max_length=100)
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
+    @field_validator('name')
+    @classmethod
+    def name_not_empty(cls, v):
+        if v is not None and not v.strip():
+            raise ValueError('Name cannot be empty')
+        return v.strip() if v else v

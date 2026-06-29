@@ -4,17 +4,17 @@
 # ═══════════════════════════════════════════════════
 
 import os
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, case
 
 from app.database import get_db
 from app.models.user import User
 from app.models.file import File, ActivityLog
-from app.schemas import UserResponse, UserUpdate, AdminUserResponse, StatsResponse, ActivityResponse
+from app.schemas import UserResponse, UserUpdate, AdminUserResponse, StatsResponse, ActivityResponse, ProfileUpdateRequest
 from app.routers.auth import get_current_user, get_admin_user
-from app.routers.files import STORAGE_DIR  # moved to top level import
-
+from app.config import STORAGE_DIR
+from app.utils.security import hash_password
 router = APIRouter(prefix="/api/users", tags=["Users"])
 
 # ════════════════════════════════════════════════════
@@ -26,19 +26,30 @@ def get_profile(current_user: User = Depends(get_current_user)):
 
 # ════════════════════════════════════════════════════
 #  ADMIN — LIST ALL USERS
-#  Optimized: single query with subqueries instead of N+1
+#  Single query with aggregation — no N+1
 # ════════════════════════════════════════════════════
 @router.get("/admin/users", response_model=list[AdminUserResponse])
 def list_all_users(
     admin: User    = Depends(get_admin_user),
-    db:    Session = Depends(get_db)
+    db:    Session = Depends(get_db),
+    skip:  int     = Query(default=0,  ge=0),
+    limit: int     = Query(default=50, ge=1, le=200)
 ):
-    users = db.query(User).all()
-    result = []
-    for user in users:
-        file_count = db.query(func.count(File.id)).filter(File.owner_id == user.id).scalar() or 0
-        storage    = db.query(func.sum(File.size)).filter(File.owner_id == user.id).scalar() or 0
-        result.append(AdminUserResponse(
+    rows = (
+        db.query(
+            User,
+            func.count(File.id).label("file_count"),
+            func.coalesce(func.sum(File.size), 0).label("storage")
+        )
+        .outerjoin(File, File.owner_id == User.id)
+        .group_by(User.id)
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+
+    return [
+        AdminUserResponse(
             id         = user.id,
             name       = user.name,
             email      = user.email,
@@ -47,8 +58,9 @@ def list_all_users(
             created_at = user.created_at,
             file_count = file_count,
             storage    = storage
-        ))
-    return result
+        )
+        for user, file_count, storage in rows
+    ]
 
 # ════════════════════════════════════════════════════
 #  ADMIN — UPDATE USER (role / active status)
@@ -172,3 +184,27 @@ def get_stats(
         shared_files  = db.query(File).filter(File.is_shared == True).count(),
         banned_users  = db.query(User).filter(User.is_active == False).count(),
     )
+
+# ════════════════════════════════════════════════════
+#  UPDATE MY PROFILE
+# ════════════════════════════════════════════════════
+@router.patch("/me", response_model=UserResponse)
+def update_profile(
+    body:         ProfileUpdateRequest,
+    current_user: User    = Depends(get_current_user),
+    db:           Session = Depends(get_db)
+):
+    if body.name is not None:
+        current_user.name = body.name
+
+    if body.password is not None:
+        current_user.password = hash_password(body.password)
+
+    db.add(ActivityLog(
+        action  = "profile_update",
+        detail  = f"{current_user.name} updated their profile",
+        user_id = current_user.id
+    ))
+    db.commit()
+    db.refresh(current_user)
+    return current_user

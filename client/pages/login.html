@@ -73,15 +73,17 @@
               class="toggle-pass"
               onclick="togglePass('loginPass', this)"
               aria-label="Show password"
-            ></button>
+              aria-pressed="false"
+            >
+              👁
+            </button>
           </div>
           <span class="field-error" id="loginPassErr"
             >Password is required</span
           >
         </div>
 
-        <a href="#" class="forgot">Forgot your password?</a>
-
+        <p class="forgot">Forgot your password? Contact your administrator.</p>
         <button type="submit" class="btn" id="loginBtn">
           <span class="btn-text">Login</span>
           <span class="spinner"><div class="spinner-ring"></div></span>
@@ -135,6 +137,7 @@
               class="toggle-pass"
               onclick="togglePass('regPass', this)"
               aria-label="Show password"
+              aria-pressed="false"
             >
               👁
             </button>
@@ -159,6 +162,7 @@
               class="toggle-pass"
               onclick="togglePass('regPassConfirm', this)"
               aria-label="Show password"
+              aria-pressed="false"
             >
               👁
             </button>
@@ -179,6 +183,8 @@
       </div>
     </div>
 
+    <script src="../js/api.js"></script>
+    <script src="../js/files.js"></script>
     <script src="../js/auth.js"></script>
   </body>
 </html>
