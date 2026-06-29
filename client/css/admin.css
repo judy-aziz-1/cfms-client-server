@@ -424,13 +424,17 @@ body {
 .btn-danger-sm:hover { background: rgba(248,113,113,0.18); }
 
 /* ══════════════════════════════════════════════════
-   ACTIVITY LOG
+  ACTIVITY LOG
    ══════════════════════════════════════════════════ */
 .activity-log {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;
+  max-height: 600px;       
+  overflow-y: auto;         
+  scrollbar-width: thin;    
+  scrollbar-color: var(--accent) transparent;  
 }
 
 .log-row {

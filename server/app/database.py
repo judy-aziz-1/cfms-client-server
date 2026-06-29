@@ -1,12 +1,10 @@
 # ═══════════════════════════════════════════════════
-#  database.py
-#  SQLite connection + SQLAlchemy session
+#  database.py — SQLite connection + SQLAlchemy session
 # ═══════════════════════════════════════════════════
 
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, declarative_base  # fixed: moved from ext.declarative
-
-DATABASE_URL = "sqlite:///./cfms.db"
+from sqlalchemy.orm import sessionmaker, declarative_base
+from app.config import DATABASE_URL
 
 engine = create_engine(
     DATABASE_URL,
@@ -17,7 +15,6 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
 
-# ── Dependency — use in every router ──────────────────
 def get_db():
     db = SessionLocal()
     try:

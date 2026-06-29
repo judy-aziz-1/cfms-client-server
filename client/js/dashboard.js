@@ -30,8 +30,14 @@ document.addEventListener('DOMContentLoaded', () => {
   initUploadModal();
   initFileModal();
   initFolderModal();
+  initProfileModal();
   initSearch();
+  // ── Escape key closes any open modal ──────────────
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeAllModals();
+  });
 });
+
 
 // ── User Info ─────────────────────────────────────────────────
 function initUserInfo() {
@@ -60,27 +66,114 @@ function setUserUI(user) {
 function showAdminLinkIfAdmin(user) {
   const adminLink = document.getElementById('adminLink');
   if (!adminLink) return;
-  const isAdmin = user?.role === 'admin' || user?.email === 'admin@cfms.com';
+  const isAdmin = user?.role === 'admin';
   adminLink.style.display = isAdmin ? 'flex' : 'none';
+}
+
+// ════════════════════════════════════════════════════
+//  PROFILE EDIT MODAL
+// ════════════════════════════════════════════════════
+function initProfileModal() {
+  const editBtn   = document.getElementById('profileEditBtn');
+  const closeBtn  = document.getElementById('profileModalClose');
+  const cancelBtn = document.getElementById('profileCancelBtn');
+  const saveBtn   = document.getElementById('profileSaveBtn');
+
+  if (!editBtn) return;
+
+  editBtn.addEventListener('click', () => {
+    document.getElementById('profileName').value     = '';
+    document.getElementById('profilePassword').value = '';
+    openModal('profileModal');
+  });
+
+  closeBtn.addEventListener('click',  () => closeModal('profileModal'));
+  cancelBtn.addEventListener('click', () => closeModal('profileModal'));
+
+  saveBtn.addEventListener('click', async () => {
+    const name     = document.getElementById('profileName').value.trim();
+    const password = document.getElementById('profilePassword').value;
+
+    if (!name && !password) {
+      showToast('Nothing to update', 'error');
+      return;
+    }
+
+    const body = {};
+    if (name)     body.name     = name;
+    if (password) body.password = password;
+
+    saveBtn.disabled    = true;
+    saveBtn.textContent = 'Saving...';
+
+    try {
+      const res = await fetch(`${API_BASE}/users/me`, {
+        method:  'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization:  `Bearer ${getToken()}`
+        },
+        body: JSON.stringify(body)
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || 'Update failed');
+      }
+
+      const updated = await res.json();
+
+      // Update local session with new name
+      const user = getUser();
+      if (user) {
+        user.name = updated.name;
+        localStorage.setItem('cfms_user', JSON.stringify(user));
+      }
+
+      setUserUI(updated);
+      showToast('Profile updated successfully', 'success');
+      closeModal('profileModal');
+
+    } catch (err) {
+      showToast(err.message || 'Update failed', 'error');
+    } finally {
+      saveBtn.disabled    = false;
+      saveBtn.textContent = 'Save Changes';
+    }
+  });
 }
 
 // ════════════════════════════════════════════════════════════
 //  FILE LOADING
 // ════════════════════════════════════════════════════════════
 async function loadFiles() {
+  // Show loading state safely
+  if (fileGrid) fileGrid.innerHTML = `<div class="loading-spinner">⏳ Loading files...</div>`;
+  if (fileListBody) fileListBody.innerHTML = '';
+  if (emptyState) emptyState.style.display = 'none';
+
   try {
     const res = await fetch(`${API_BASE}/files/`, {
       headers: { Authorization: `Bearer ${getToken()}` }
     });
-    if (!res.ok) throw new Error('Failed to load files');
+
+    if (!res.ok) {
+      if (res.status === 401) {
+        logout(true);
+        return;
+      }
+      throw new Error('Failed to load files');
+    }
+
     allFiles = await res.json();
     updateStats(allFiles);
     renderFiles(filterFiles(allFiles));
+
   } catch (err) {
-    showToast('Failed to load files', 'error');
+    console.error('loadFiles error:', err);
+    if (fileGrid) fileGrid.innerHTML = `<div class="loading-error">⚠ Could not load files. Is the server running?</div>`;
     allFiles = [];
     updateStats([]);
-    renderFiles([]);
   }
 }
 
@@ -91,9 +184,7 @@ function filterFiles(files) {
 
   if (currentSection === 'shared')  filtered = files.filter(f => f.is_shared);
   if (currentSection === 'recent')  filtered = files.filter(f => isRecent(f.created_at));
-  if (currentSection === 'starred') filtered = files.filter(f => f.starred);
-  if (currentSection === 'trash')   filtered = files.filter(f => f.deleted);
-
+  
   if (q) filtered = filtered.filter(f => f.name.toLowerCase().includes(q));
   return sortFiles(filtered);
 }
@@ -118,7 +209,7 @@ function sortFiles(files) {
 //  STATS
 // ════════════════════════════════════════════════════════════
 function updateStats(files) {
-  const totalSize = files.reduce((s, f) => s + f.size, 0);
+  const totalSize = files.reduce((s, f) => s + (f.size || 0), 0);
   const sharedCnt = files.filter(f => f.is_shared).length;
   const recentCnt = files.filter(f => isRecent(f.created_at)).length;
 
@@ -126,11 +217,13 @@ function updateStats(files) {
   animateCounter('statShared', sharedCnt);
   animateCounter('statRecent', recentCnt);
 
-  document.getElementById('statStorage').textContent = formatSize(totalSize);
+  // ── Fix: explicit 0 B when empty ─────────────────
+  const sizeLabel = totalSize > 0 ? formatSize(totalSize) : '0 B';
+  document.getElementById('statStorage').textContent = sizeLabel;
 
   const pct = Math.min((totalSize / (10 * 1024 * 1024 * 1024)) * 100, 100);
-  document.getElementById('storageFill').style.width  = pct.toFixed(1) + '%';
-  document.getElementById('storageText').textContent  = `${formatSize(totalSize)} / 10 GB`;
+  document.getElementById('storageFill').style.width = pct.toFixed(1) + '%';
+  document.getElementById('storageText').textContent = `${sizeLabel} / 10 GB`;
 }
 
 function animateCounter(id, target) {
@@ -161,32 +254,33 @@ function renderFiles(files) {
 function renderGrid(files) {
   fileGrid.innerHTML = files.map((f, i) =>
     `<div class="file-card" style="animation-delay:${i * 0.04}s"
-         onclick="openFileOptions(${f.id})">
-       <button class="file-card-options"
-               onclick="event.stopPropagation();openFileOptions(${f.id})"
-               title="Options">⋯</button>
-       <div class="file-card-icon">${fileIcon(f.file_type)}</div>
-       <div class="file-card-name" title="${escHtml(f.name)}">${escHtml(f.name)}</div>
-       <div class="file-card-meta">
-         <span>${formatSize(f.size)}</span>
-         <span>${formatDate(f.created_at)}</span>
-       </div>
-     </div>`
+        onclick="openFileOptions(${f.id})">
+      <button class="file-card-options"
+              onclick="event.stopPropagation();openFileOptions(${f.id})"
+              title="Options">⋯</button>
+      <div class="file-card-icon">${fileIcon(f.file_type)}</div>
+      <div class="file-card-name" title="${escHtml(f.name)}">${escHtml(f.name)}</div>
+      <div class="file-card-meta">
+        <span>${formatSize(f.size)}</span>
+        <span>${formatDate(f.created_at)}</span>
+      </div>
+      ${f.is_shared ? '<span class="shared-badge">🔗 Shared</span>' : ''}
+    </div>`
   ).join('');
 }
 
 function renderList(files) {
   fileListBody.innerHTML = files.map((f, i) =>
     `<div class="list-row" style="animation-delay:${i * 0.03}s">
-       <div class="list-file-name">
-         <span class="list-file-icon">${fileIcon(f.file_type)}</span>
-         <span class="list-file-label" title="${escHtml(f.name)}">${escHtml(f.name)}</span>
-         ${f.is_shared ? '<span style="font-size:10px;color:var(--accent);margin-left:6px">SHARED</span>' : ''}
-       </div>
-       <span class="list-col-size">${formatSize(f.size)}</span>
-       <span class="list-col-date">${formatDate(f.created_at)}</span>
-       <button class="list-row-options" onclick="openFileOptions(${f.id})" title="Options">⋯</button>
-     </div>`
+      <div class="list-file-name">
+        <span class="list-file-icon">${fileIcon(f.file_type)}</span>
+        <span class="list-file-label" title="${escHtml(f.name)}">${escHtml(f.name)}</span>
+        ${f.is_shared ? '<span style="font-size:10px;color:var(--accent);margin-left:6px">🔗 SHARED</span>' : ''}
+      </div>
+      <span class="list-col-size">${formatSize(f.size)}</span>
+      <span class="list-col-date">${formatDate(f.created_at)}</span>
+      <button class="list-row-options" onclick="openFileOptions(${f.id})" title="Options">⋯</button>
+    </div>`
   ).join('');
 }
 
@@ -352,6 +446,7 @@ function initFileModal() {
   document.getElementById('fileModalClose').addEventListener('click', () => closeModal('fileModal'));
   document.getElementById('actionDownload').addEventListener('click', handleDownload);
   document.getElementById('actionShare').addEventListener('click',    handleShare);
+  document.getElementById('actionUnshare').addEventListener('click',  handleUnshare);  // ← NEW
   document.getElementById('actionRename').addEventListener('click',   handleRename);
   document.getElementById('actionDelete').addEventListener('click',   handleDelete);
 }
@@ -399,6 +494,21 @@ async function handleShare() {
   closeModal('fileModal');
 }
 
+async function handleUnshare() {
+  try {
+    const res = await fetch(`${API_BASE}/files/${selectedFile.id}/unshare`, {
+      method:  'PATCH',
+      headers: { Authorization: `Bearer ${getToken()}` }
+    });
+    if (!res.ok) throw new Error();
+    showToast('Sharing revoked', 'success');
+    loadFiles();
+  } catch {
+    showToast('Failed to revoke sharing', 'error');
+  }
+  closeModal('fileModal');
+}
+
 async function handleRename() {
   const newName = prompt('Enter new name:', selectedFile.name);
   if (!newName || newName === selectedFile.name) return;
@@ -442,21 +552,63 @@ async function handleDelete() {
 //  NEW FOLDER MODAL (UI only — backend folders coming later)
 // ════════════════════════════════════════════════════════════
 function initFolderModal() {
-  document.getElementById('folderModalClose').addEventListener('click', () => closeModal('folderModal'));
-  document.getElementById('folderCancelBtn').addEventListener('click',  () => closeModal('folderModal'));
-  document.getElementById('folderCreateBtn').addEventListener('click',  createFolder);
-  document.getElementById('folderNameInput').addEventListener('keydown', e => {
-    if (e.key === 'Enter') createFolder();
-  });
-}
+  const newFolderBtn  = document.getElementById('newFolderBtn');
+  const folderModal   = document.getElementById('folderModal');
+  const closeBtn      = document.getElementById('folderModalClose');
+  const cancelBtn     = document.getElementById('folderCancelBtn');
+  const createBtn     = document.getElementById('folderCreateBtn');
+  const nameInput     = document.getElementById('folderNameInput');
 
-function createFolder() {
-  const input = document.getElementById('folderNameInput');
-  const name  = input.value.trim();
-  if (!name) { input.focus(); return; }
-  showToast(`Folder "${name}" created`, 'success');
-  input.value = '';
-  closeModal('folderModal');
+  newFolderBtn.addEventListener('click', () => {
+    nameInput.value = '';
+    openModal('folderModal');
+    setTimeout(() => nameInput.focus(), 100);
+  });
+
+  closeBtn.addEventListener('click',  () => closeModal('folderModal'));
+  cancelBtn.addEventListener('click', () => closeModal('folderModal'));
+
+  createBtn.addEventListener('click', async () => {
+    const name = nameInput.value.trim();
+    if (!name) {
+      nameInput.focus();
+      return;
+    }
+
+    createBtn.disabled = true;
+    createBtn.textContent = 'Creating...';
+
+    try {
+      const res = await fetch(`${API_BASE}/files/folder`, {
+        method:  'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization:  `Bearer ${getToken()}`
+        },
+        body: JSON.stringify({ name })
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || 'Failed to create folder');
+      }
+
+      showToast(`Folder "${name}" created`, 'success');
+      closeModal('folderModal');
+      loadFiles();   // refresh file list
+
+    } catch (err) {
+      showToast(err.message || 'Failed to create folder', 'error');
+    } finally {
+      createBtn.disabled    = false;
+      createBtn.textContent = 'Create';
+    }
+  });
+
+  // Allow Enter key to submit
+  nameInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') createBtn.click();
+  });
 }
 
 // ════════════════════════════════════════════════════════════

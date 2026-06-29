@@ -3,7 +3,6 @@
 //  Handles: Login, Registration, Session Management
 // ═══════════════════════════════════════════════════
 
-const API_BASE = 'http://localhost:8000/api';
 
 // ════════════════════════════════════════════════════
 //  SESSION MANAGEMENT
@@ -26,12 +25,24 @@ function getUser() {
   return user ? JSON.parse(user) : null;
 }
 
-function logout() {
+function logout(reason = '') {
   localStorage.removeItem('cfms_token');
   localStorage.removeItem('cfms_user');
-  window.location.replace('login.html');
+  const url = reason
+    ? `login.html?reason=${encodeURIComponent(reason)}`
+    : 'login.html';
+  window.location.replace(url);
 }
-
+(function checkLoginReason() {
+  const params = new URLSearchParams(window.location.search);
+  const reason = params.get('reason');
+  if (reason) {
+    // Wait for DOM to be ready
+    document.addEventListener('DOMContentLoaded', () => {
+      showAlert(reason, 'error');
+    });
+  }
+})();
 // ── Auth Guard ────────────────────────────────────────
 (function authGuard() {
   const path        = window.location.pathname;
@@ -67,10 +78,12 @@ function switchTab(tab) {
 //  PASSWORD VISIBILITY
 // ════════════════════════════════════════════════════
 function togglePass(inputId, btn) {
-  const input  = document.getElementById(inputId);
-  const isPass = input.type === 'password';
-  input.type      = isPass ? 'text' : 'password';
-  btn.textContent = isPass ? '🙈' : '👁';
+  const input   = document.getElementById(inputId);
+  const isPass  = input.type === 'password';
+  input.type        = isPass ? 'text' : 'password';
+  btn.textContent   = isPass ? '🙈' : '👁';
+  btn.setAttribute('aria-label',   isPass ? 'Hide password' : 'Show password');
+  btn.setAttribute('aria-pressed', isPass ? 'true' : 'false');
 }
 
 // ════════════════════════════════════════════════════
@@ -215,3 +228,47 @@ if (registerForm) {
     }
   });
 }
+
+// ════════════════════════════════════════════════════
+//  TOKEN EXPIRY HANDLING
+// ════════════════════════════════════════════════════
+function getTokenExpiry() {
+  const token = getToken();
+  if (!token) return null;
+  try {
+    // JWT payload is the middle part, base64 encoded
+    const payload = JSON.parse(atob(token.split('.')[1]));
+    return payload.exp ? new Date(payload.exp * 1000) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isTokenExpired() {
+  const expiry = getTokenExpiry();
+  if (!expiry) return true;
+  return Date.now() >= expiry.getTime();
+}
+
+// Check every minute — if expired, redirect to login with a message
+function startTokenExpiryWatcher() {
+  setInterval(() => {
+    if (isTokenExpired()) {
+      logout();
+    }
+  }, 60 * 1000); // check every 60 seconds
+}
+
+(function authGuard() {
+  const path        = window.location.pathname;
+  const isProtected = path.includes('dashboard.html') || path.includes('admin.html');
+  const isLoginPage = path.includes('login.html') || path.endsWith('/pages/') || path.endsWith('/');
+
+  if (isProtected && !isLoggedIn()) {
+    window.location.replace('login.html');
+  } else if (isLoginPage && isLoggedIn()) {
+    window.location.replace('dashboard.html');
+  } else if (isProtected) {
+    startTokenExpiryWatcher(); // ← ADD THIS
+  }
+})();
